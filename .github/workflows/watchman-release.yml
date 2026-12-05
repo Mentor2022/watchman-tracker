@@ -4,15 +4,19 @@ on:
   workflow_dispatch:
     inputs:
       build_id:
-        description: Build id (12 hex characters)
-        required: true
+        description: Build id (optional — leave blank and one is made for you)
+        required: false
+        default: ''
       app_name:
         required: true
         default: Watchman Tracker
       version_name:
         required: true
+        default: '1.0'
       version_code:
-        required: true
+        description: Optional — leave blank and one is made for you
+        required: false
+        default: ''
       release_notes:
         required: false
         default: ''
@@ -21,7 +25,7 @@ on:
         required: false
         default: ''
       icon_bg:
-        description: Icon background color, like #1B5E20
+        description: 'Icon background color, like #1B5E20'
         required: false
         default: '#1B5E20'
       config_json:
@@ -36,10 +40,8 @@ jobs:
   build:
     runs-on: ubuntu-latest
     env:
-      BUILD_ID: ${{ inputs.build_id }}
       APP_NAME: ${{ inputs.app_name }}
       VERSION_NAME: ${{ inputs.version_name }}
-      VERSION_CODE: ${{ inputs.version_code }}
       RELEASE_NOTES: ${{ inputs.release_notes }}
       ICON_URL: ${{ inputs.icon_url }}
       ICON_BG: ${{ inputs.icon_bg }}
@@ -47,6 +49,10 @@ jobs:
     steps:
       - name: Check inputs
         run: |
+          BUILD_ID="${{ inputs.build_id }}"
+          if [ -z "$BUILD_ID" ]; then BUILD_ID=$(printf '%012x' "$GITHUB_RUN_NUMBER"); fi
+          VERSION_CODE="${{ inputs.version_code }}"
+          if [ -z "$VERSION_CODE" ]; then VERSION_CODE="$GITHUB_RUN_NUMBER"; fi
           [[ "$BUILD_ID" =~ ^[0-9a-f]{12}$ ]] || { echo "bad build id"; exit 1; }
           [[ "$VERSION_CODE" =~ ^[0-9]{1,9}$ ]] || { echo "bad version code"; exit 1; }
           [[ "$VERSION_NAME" =~ ^[0-9A-Za-z._-]{1,20}$ ]] || { echo "bad version name"; exit 1; }
@@ -62,7 +68,6 @@ jobs:
             ((.update // {}) | type == "object") and
             ((.share // {}) | type == "object")
           ' >/dev/null || { echo "bad config_json"; exit 1; }
-          # keep only the keys the app reads, so nothing else can reach it
           printf '%s' "$CONFIG_JSON" | jq -c '{
             v: 1,
             premium: {
@@ -85,6 +90,8 @@ jobs:
           }' > "$RUNNER_TEMP/config.json"
           cat "$RUNNER_TEMP/config.json"
           printf '%s' "$RELEASE_NOTES" | head -c 2000 > "$RUNNER_TEMP/notes.txt"
+          echo "BUILD_ID=$BUILD_ID" >> "$GITHUB_ENV"
+          echo "VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
 
       - uses: actions/checkout@v4
 
@@ -172,10 +179,10 @@ jobs:
 
       - uses: softprops/action-gh-release@v2
         with:
-          tag_name: wt-${{ inputs.build_id }}
+          tag_name: wt-${{ env.BUILD_ID }}
           name: Watchman Tracker ${{ inputs.version_name }}
           body_path: ${{ runner.temp }}/notes.txt
           make_latest: false
           files: |
-            ${{ inputs.build_id }}.apk
-            ${{ inputs.build_id }}.aab
+            ${{ env.BUILD_ID }}.apk
+            ${{ env.BUILD_ID }}.aab
