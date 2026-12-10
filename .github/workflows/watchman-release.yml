@@ -179,21 +179,66 @@ jobs:
             fi
           fi
 
-      - name: Get the signing key
+      - name: Get and check the signing key
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          RAW_STORE_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+          RAW_ALIAS: ${{ secrets.KEY_ALIAS }}
+          RAW_KEY_PASS: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "The secret KEYSTORE_BASE64 is missing in this repo (Settings > Secrets and variables > Actions)."; exit 1
+          trim() { printf '%s' "$1" | tr -d '\r\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'; }
+          fail=0
+          B64=$(printf '%s' "$KEYSTORE_BASE64" | tr -d ' \r\n')
+          SP=$(trim "$RAW_STORE_PASS"); AL=$(trim "$RAW_ALIAS"); KP=$(trim "$RAW_KEY_PASS")
+          [ -n "$B64" ] || { echo "PROBLEM: the secret KEYSTORE_BASE64 is empty or missing."; fail=1; }
+          [ -n "$SP" ]  || { echo "PROBLEM: the secret KEYSTORE_PASSWORD is empty or missing."; fail=1; }
+          [ -n "$AL" ]  || { echo "PROBLEM: the secret KEY_ALIAS is empty or missing."; fail=1; }
+          [ -n "$KP" ]  || { echo "PROBLEM: the secret KEY_PASSWORD is empty or missing."; fail=1; }
+          [ "$fail" = 0 ] || exit 1
+          for pair in "KEYSTORE_PASSWORD:$SP" "KEY_ALIAS:$AL" "KEY_PASSWORD:$KP"; do
+            name=${pair%%:*}; val=${pair#*:}
+            if printf '%s' "$val" | LC_ALL=C grep -q '[^ -~]'; then
+              echo "PROBLEM: the secret $name has a character that is not a plain keyboard letter, digit or symbol (a phone keyboard often adds smart quotes, accents or invisible characters). Delete this secret and type it again."
+              fail=1
+            fi
+          done
+          [ "$fail" = 0 ] || exit 1
+          printf '%s' "$B64" | base64 -d > "$RUNNER_TEMP/release.keystore" 2>/dev/null || { echo "PROBLEM: KEYSTORE_BASE64 is not valid base64 text. Paste the whole base64 text of your keystore file."; exit 1; }
+          if ! keytool -list -keystore "$RUNNER_TEMP/release.keystore" -storepass "$SP" > "$RUNNER_TEMP/kt.txt" 2>&1; then
+            echo "PROBLEM: the keystore could not be opened. Either KEYSTORE_PASSWORD is wrong, or KEYSTORE_BASE64 is not your real keystore file."
+            grep -i "keytool error" "$RUNNER_TEMP/kt.txt" | head -2 || true
+            exit 1
           fi
-          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
-          echo "KEYSTORE_PATH=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+          if ! grep -qi "^$AL," "$RUNNER_TEMP/kt.txt"; then
+            echo "PROBLEM: KEY_ALIAS does not match. The aliases inside this keystore are:"
+            grep -i "PrivateKeyEntry" "$RUNNER_TEMP/kt.txt" | cut -d, -f1 || true
+            exit 1
+          fi
+          if grep -qi "Keystore type: PKCS12" "$RUNNER_TEMP/kt.txt"; then
+            # PKCS12 keystores use one password for the file and the key
+            if [ "$SP" != "$KP" ]; then
+              echo "PROBLEM: this keystore is the PKCS12 type, which uses ONE password for both. Set KEY_PASSWORD to the same value as KEYSTORE_PASSWORD."
+              exit 1
+            fi
+          else
+            cp "$RUNNER_TEMP/release.keystore" "$RUNNER_TEMP/test.keystore"
+            if ! keytool -keypasswd -keystore "$RUNNER_TEMP/test.keystore" -storepass "$SP" -alias "$AL" -keypass "$KP" -new "$KP" > /dev/null 2>&1; then
+              echo "PROBLEM: KEY_PASSWORD is wrong for this alias. (For many keystores it is the same as KEYSTORE_PASSWORD.)"
+              exit 1
+            fi
+            rm -f "$RUNNER_TEMP/test.keystore"
+          fi
+          rm -f "$RUNNER_TEMP/kt.txt"
+          echo "::add-mask::$SP"; echo "::add-mask::$KP"
+          {
+            echo "KEYSTORE_PATH=$RUNNER_TEMP/release.keystore"
+            echo "KEYSTORE_PASSWORD=$SP"
+            echo "KEY_ALIAS=$AL"
+            echo "KEY_PASSWORD=$KP"
+          } >> "$GITHUB_ENV"
+          echo "Signing key checked: it opens and the alias and passwords match."
 
       - name: Build APK and AAB
-        env:
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         shell: bash   # makes a failed build stop the run even though the output goes through tee
         run: gradle --no-daemon --stacktrace assembleRelease bundleRelease 2>&1 | tee build.log
 
